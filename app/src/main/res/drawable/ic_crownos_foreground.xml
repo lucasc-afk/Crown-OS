@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Metallic gold crown body (centered inside 66dp safe zone: x=26..82, y=28..78) -->
+    <path android:pathData="M30,66 L26,41 L42,51 L54,32 L66,51 L82,41 L78,66 C77.6,68.6 75.5,70.5 72.8,70.5 L35.2,70.5 C32.5,70.5 30.4,68.6 30,66 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="32"
+                android:endX="80"
+                android:endY="72">
+                <item android:offset="0.0" android:color="#FFFEF08A" />
+                <item android:offset="0.45" android:color="#FFF59E0B" />
+                <item android:offset="1.0" android:color="#FFB45309" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Inner golden highlight facet -->
+    <path
+        android:pathData="M54,35.5 L64.5,52.2 L78.2,43.8 L75.4,65.5 L32.6,65.5 L29.8,43.8 L43.5,52.2 Z"
+        android:fillColor="#38FFFBEB" />
+    <!-- Crown base bar -->
+    <path android:pathData="M33.5,74.5 L74.5,74.5 C76,74.5 77.2,75.7 77.2,77.2 C77.2,78.7 76,79.9 74.5,79.9 L33.5,79.9 C32,79.9 30.8,78.7 30.8,77.2 C30.8,75.7 32,74.5 33.5,74.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="31"
+                android:startY="77"
+                android:endX="77"
+                android:endY="77">
+                <item android:offset="0.0" android:color="#FFFDE047" />
+                <item android:offset="0.5" android:color="#FFF59E0B" />
+                <item android:offset="1.0" android:color="#FFD97706" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crown peak jewels -->
+    <path android:pathData="M54,24.5 A3.2,3.2 0 1,0 54,30.9 A3.2,3.2 0 1,0 54,24.5 Z" android:fillColor="#FFFEF08A" />
+    <path android:pathData="M26,34.8 A2.5,2.5 0 1,0 26,39.8 A2.5,2.5 0 1,0 26,34.8 Z" android:fillColor="#FFFDE047" />
+    <path android:pathData="M82,34.8 A2.5,2.5 0 1,0 82,39.8 A2.5,2.5 0 1,0 82,34.8 Z" android:fillColor="#FFFDE047" />
+</vector>

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +51,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -82,17 +84,21 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 /**
- * Fullscreen Live TV player built directly on NuvioTV's existing Media3 (ExoPlayer) stack.
+ * Fullscreen Live TV player built on Media3 (ExoPlayer).
  * - D-pad Up / Down (or Channel Up / Down): instant channel zapping
- * - D-pad OK / Enter: opens quick channel switcher drawer on the left
- * - D-pad Left / Right: shows bottom OSD quick actions (Channel List, Favorite, Retry, Back)
- * - Strictly calls player.release() on exit/dispose to free hardware decoders on Android TV.
+ * - D-pad OK / Enter OR Left: opens semi-transparent left channel drawer with Region Category Tabs & Keyword Search
+ * - D-pad Right: focuses bottom OSD quick actions (Channel Drawer, Favorite, Reload, Exit)
+ * - Strictly calls player.release() on exit/dispose to free hardware decoders.
  */
 @OptIn(UnstableApi::class)
 @Composable
 fun IptvPlayerScreen(
-    channels: List<IptvChannel>,
+    initialChannels: List<IptvChannel>,
     initialChannelId: String,
+    initialGroupKey: String,
+    onlyValid: Boolean,
+    allGroups: List<IptvGroupSummary>,
+    repository: IptvRepository,
     favoriteKeys: Set<String>,
     onToggleFavorite: (IptvChannel) -> Unit,
     onChannelWatched: (IptvChannel) -> Unit,
@@ -101,15 +107,22 @@ fun IptvPlayerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    if (channels.isEmpty()) {
+    if (initialChannels.isEmpty()) {
         LaunchedEffect(Unit) { onExit() }
         return
     }
 
-    var currentIndex by remember(channels, initialChannelId) {
-        mutableIntStateOf(channels.indexOfFirst { it.id == initialChannelId }.coerceAtLeast(0))
+    // Active zapping channel list & currently playing channel
+    var activeChannels by remember(initialChannels) { mutableStateOf(initialChannels) }
+    var currentIndex by remember(initialChannels, initialChannelId) {
+        mutableIntStateOf(initialChannels.indexOfFirst { it.id == initialChannelId }.coerceAtLeast(0))
     }
-    val currentChannel = channels[currentIndex.coerceIn(0, channels.lastIndex)]
+    val currentChannel = activeChannels[currentIndex.coerceIn(0, activeChannels.lastIndex)]
+
+    // In-player left drawer region tabs & live keyword search state
+    var drawerGroupKey by remember(initialGroupKey) { mutableStateOf(initialGroupKey) }
+    var drawerSearchQuery by remember { mutableStateOf("") }
+    var drawerChannels by remember(initialChannels) { mutableStateOf(initialChannels) }
 
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
@@ -123,7 +136,15 @@ fun IptvPlayerScreen(
     val playerRootFocus = remember { FocusRequester() }
     val osdActionFocus = remember { FocusRequester() }
     val drawerItemFocus = remember { FocusRequester() }
+    val drawerSearchFocus = remember { FocusRequester() }
     val drawerListState = rememberLazyListState()
+
+    // Query SQLite whenever drawer group tab or search query changes
+    LaunchedEffect(drawerGroupKey, drawerSearchQuery, showDrawer, onlyValid) {
+        if (showDrawer) {
+            drawerChannels = repository.queryChannels(drawerGroupKey, drawerSearchQuery, onlyValid = onlyValid)
+        }
+    }
 
     val okHttpClient = remember {
         OkHttpClient.Builder()
@@ -136,12 +157,7 @@ fun IptvPlayerScreen(
 
     val exoPlayer = remember(context) {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                10_000, // minBufferMs
-                30_000, // maxBufferMs
-                1_500,  // bufferForPlaybackMs
-                3_000   // bufferForPlaybackAfterRebufferMs
-            )
+            .setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)
             .build()
 
         ExoPlayer.Builder(context)
@@ -153,24 +169,17 @@ fun IptvPlayerScreen(
             }
     }
 
-    // Listen to Media3 playback state, video resolution, and errors
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        isBuffering = true
-                    }
+                    Player.STATE_BUFFERING -> isBuffering = true
                     Player.STATE_READY -> {
                         isBuffering = false
                         playbackError = null
                     }
-                    Player.STATE_ENDED -> {
-                        isBuffering = false
-                    }
-                    Player.STATE_IDLE -> {
-                        // no-op
-                    }
+                    Player.STATE_ENDED -> isBuffering = false
+                    Player.STATE_IDLE -> Unit
                 }
             }
 
@@ -213,7 +222,6 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Load channel stream with per-channel #EXTVLCOPT headers (User-Agent / Referer)
     LaunchedEffect(currentChannel.id, reloadTrigger) {
         isBuffering = true
         playbackError = null
@@ -227,7 +235,7 @@ fun IptvPlayerScreen(
             headers["Referer"] = currentChannel.referrer
         }
         val dsFactory = OkHttpDataSource.Factory(okHttpClient).apply {
-            setUserAgent(currentChannel.userAgent.ifBlank { "CrownOS-IPTV/1.0 (AndroidTV)" })
+            setUserAgent(currentChannel.userAgent.ifBlank { "CrownOS-IPTV/1.1 (AndroidTV)" })
             if (headers.isNotEmpty()) {
                 setDefaultRequestProperties(headers)
             }
@@ -242,7 +250,6 @@ fun IptvPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Auto-hide OSD after 4.5s when playing cleanly and drawer is closed
     LaunchedEffect(osdTrigger, showDrawer, playbackError) {
         if (!showDrawer && playbackError == null) {
             delay(4500L)
@@ -251,12 +258,17 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Keep root focusable focused when drawer closes
     LaunchedEffect(showDrawer) {
         if (showDrawer) {
-            drawerListState.scrollToItem((currentIndex - 2).coerceAtLeast(0))
-            delay(40)
-            runCatching { drawerItemFocus.requestFocus() }
+            val matchIdx = drawerChannels.indexOfFirst { it.id == currentChannel.id }
+            if (matchIdx >= 0) {
+                drawerListState.scrollToItem((matchIdx - 2).coerceAtLeast(0))
+            }
+            delay(50)
+            val focused = runCatching { drawerItemFocus.requestFocus() }.isSuccess
+            if (!focused) {
+                runCatching { drawerSearchFocus.requestFocus() }
+            }
         } else {
             delay(40)
             runCatching { playerRootFocus.requestFocus() }
@@ -297,8 +309,8 @@ fun IptvPlayerScreen(
                     }
 
                     Key.DirectionUp, Key.ChannelUp -> {
-                        if (!showDrawer) {
-                            currentIndex = (currentIndex - 1 + channels.size) % channels.size
+                        if (!showDrawer && activeChannels.isNotEmpty()) {
+                            currentIndex = (currentIndex - 1 + activeChannels.size) % activeChannels.size
                             true
                         } else {
                             false
@@ -306,8 +318,8 @@ fun IptvPlayerScreen(
                     }
 
                     Key.DirectionDown, Key.ChannelDown -> {
-                        if (!showDrawer) {
-                            currentIndex = (currentIndex + 1) % channels.size
+                        if (!showDrawer && activeChannels.isNotEmpty()) {
+                            currentIndex = (currentIndex + 1) % activeChannels.size
                             true
                         } else {
                             false
@@ -324,19 +336,18 @@ fun IptvPlayerScreen(
                         }
                     }
 
-                    Key.DirectionRight -> {
-                        if (showDrawer) {
-                            showDrawer = false
+                    // Left key opens semi-transparent left channel drawer directly when playing
+                    Key.DirectionLeft -> {
+                        if (!showDrawer && (!showOsd || isRootFocused)) {
+                            showDrawer = true
+                            showOsd = true
                             true
                         } else {
-                            showOsd = true
-                            osdTrigger++
-                            runCatching { osdActionFocus.requestFocus() }
                             false
                         }
                     }
 
-                    Key.DirectionLeft -> {
+                    Key.DirectionRight -> {
                         if (!showDrawer) {
                             showOsd = true
                             osdTrigger++
@@ -351,7 +362,7 @@ fun IptvPlayerScreen(
                 }
             }
     ) {
-        // Video Surface (Media3 PlayerView with built-in controller disabled; we use our TV OSD)
+        // Video Surface
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -414,7 +425,7 @@ fun IptvPlayerScreen(
 
         // Error Overlay
         val errorMsg = playbackError
-        if (errorMsg != null) {
+        if (errorMsg != null && !showDrawer) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -447,24 +458,26 @@ fun IptvPlayerScreen(
                         )
                         CrownButton(
                             text = "切換下一台",
-                            onClick = { currentIndex = (currentIndex + 1) % channels.size }
+                            onClick = { currentIndex = (currentIndex + 1) % activeChannels.size }
                         )
                     }
                 }
             }
         }
 
-        // Left Quick Channel Switcher Drawer (OK / Enter)
+        // Semi-Transparent Left Quick Channel Drawer with Region Tabs + Keyword Search
         if (showDrawer) {
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
-                    .width(370.dp)
-                    .background(Color(0xF20A101C))
+                    .width(440.dp)
+                    .background(Color(0xDA080E1A))
                     .border(1.dp, CrownColors.BorderMedium)
-                    .padding(18.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -472,15 +485,15 @@ fun IptvPlayerScreen(
                 ) {
                     Column {
                         Text(
-                            text = "選台列表",
+                            text = "快速選台與搜尋",
                             color = CrownColors.TextPrimary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "共 ${channels.size} 台・方向鍵選擇・OK 切台",
+                            text = "共 ${drawerChannels.size} 台・OK 立即切台・返回關閉",
                             color = CrownColors.TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp
                         )
                     }
                     CrownButton(
@@ -490,66 +503,137 @@ fun IptvPlayerScreen(
                     )
                 }
 
-                Spacer(Modifier.height(12.dp))
-
-                LazyColumn(
-                    state = drawerListState,
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Keyword Search Box inside Player Drawer
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(channels, key = { _, ch -> ch.id }) { idx, ch ->
-                        val isPlaying = idx == currentIndex
-                        val isFav = favoriteKeys.contains(ch.stableKey)
-                        val rowModifier = if (isPlaying) {
-                            Modifier
-                                .fillMaxWidth()
-                                .focusRequester(drawerItemFocus)
-                        } else {
-                            Modifier.fillMaxWidth()
-                        }
+                    TvTextFieldBox(
+                        value = drawerSearchQuery,
+                        onValueChange = { drawerSearchQuery = it },
+                        placeholder = "搜尋頻道關鍵字...",
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(drawerSearchFocus)
+                    )
+                    if (drawerSearchQuery.isNotBlank()) {
+                        CrownButton(
+                            text = "清除",
+                            onClick = { drawerSearchQuery = "" },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
+                // Horizontal Region Category Tabs
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(allGroups, key = { it.key }) { grp ->
+                        val selected = grp.key == drawerGroupKey
                         CrownFocusableSurface(
-                            onClick = {
-                                currentIndex = idx
-                                showDrawer = false
-                            },
-                            modifier = rowModifier,
-                            shape = RoundedCornerShape(10.dp),
-                            backgroundColor = if (isPlaying) Color(0x333B82F6) else Color(0x14FFFFFF),
-                            focusedBackgroundColor = Color(0x3863C7FF),
-                            unfocusedBorderColor = if (isPlaying) Color(0x6663C7FF) else Color.Transparent,
-                            focusScale = 1.02f
+                            onClick = { drawerGroupKey = grp.key },
+                            shape = RoundedCornerShape(999.dp),
+                            backgroundColor = if (selected) Color(0x443B82F6) else Color(0x16FFFFFF),
+                            focusedBackgroundColor = Color(0x4863C7FF),
+                            unfocusedBorderColor = if (selected) CrownColors.AccentIce else Color.Transparent,
+                            focusScale = 1.04f
                         ) {
-                            Row(
-                                modifier = Modifier
+                            Text(
+                                text = "${grp.label} (${grp.count})",
+                                color = if (selected) Color.White else CrownColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Filtered Channel List
+                if (drawerChannels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "此分類或關鍵字無符合頻道",
+                            color = CrownColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = drawerListState,
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(drawerChannels, key = { _, ch -> ch.id }) { idx, ch ->
+                            val isPlaying = ch.id == currentChannel.id
+                            val isFav = favoriteKeys.contains(ch.stableKey)
+                            val rowMod = if (isPlaying || (idx == 0 && drawerChannels.none { it.id == currentChannel.id })) {
+                                Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    .focusRequester(drawerItemFocus)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+                            CrownFocusableSurface(
+                                onClick = {
+                                    activeChannels = drawerChannels
+                                    currentIndex = idx
+                                    showDrawer = false
+                                },
+                                modifier = rowMod,
+                                shape = RoundedCornerShape(10.dp),
+                                backgroundColor = if (isPlaying) Color(0x3A3B82F6) else Color(0x14FFFFFF),
+                                focusedBackgroundColor = Color(0x3D63C7FF),
+                                unfocusedBorderColor = if (isPlaying) Color(0x7763C7FF) else Color.Transparent,
+                                focusScale = 1.02f
                             ) {
-                                Text(
-                                    text = String.format("%03d", idx + 1),
-                                    color = if (isPlaying) CrownColors.AccentIce else CrownColors.TextMuted,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     Text(
-                                        text = ch.name,
-                                        color = CrownColors.TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = String.format("%03d", idx + 1),
+                                        color = if (isPlaying) CrownColors.AccentIce else CrownColors.TextMuted,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    Text(
-                                        text = ch.groupName,
-                                        color = CrownColors.TextMuted,
-                                        fontSize = 11.sp,
-                                        maxLines = 1
-                                    )
-                                }
-                                if (isFav) {
-                                    Text(text = "★", color = CrownColors.Warning, fontSize = 14.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = ch.name,
+                                            color = CrownColors.TextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = ch.groupName,
+                                            color = CrownColors.TextMuted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (ch.healthStatus == ChannelHealth.VALID && ch.latencyMs > 0L) {
+                                        Text(
+                                            text = "${ch.latencyMs}ms",
+                                            color = CrownColors.Success,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (isFav) {
+                                        Text(text = "★", color = CrownColors.Warning, fontSize = 14.sp)
+                                    }
                                 }
                             }
                         }
@@ -559,7 +643,7 @@ fun IptvPlayerScreen(
         }
 
         // Bottom Live OSD Banner
-        if (showOsd) {
+        if (showOsd && !showDrawer) {
             val isFav = favoriteKeys.contains(currentChannel.stableKey)
             Row(
                 modifier = Modifier
@@ -646,7 +730,7 @@ fun IptvPlayerScreen(
                             }
                             Text(text = "·", color = CrownColors.TextMuted, fontSize = 13.sp)
                             Text(
-                                text = "↑↓ 換台 · OK 選台 · 返回離開",
+                                text = "↑↓ 換台 · OK/左鍵 選台與搜尋 · 返回離開",
                                 color = CrownColors.TextMuted,
                                 fontSize = 12.sp
                             )
@@ -661,7 +745,7 @@ fun IptvPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CrownButton(
-                        text = "選台列表",
+                        text = "選台 / 搜尋",
                         primary = true,
                         modifier = Modifier.focusRequester(osdActionFocus),
                         onClick = { showDrawer = true }

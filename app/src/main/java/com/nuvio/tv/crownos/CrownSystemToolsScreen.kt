@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,17 +34,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nuvio.tv.iptv.IptvSnapshot
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Real System Tools & Settings screen:
  * - Real RAM (ActivityManager) & Storage (StatFs) usage
  * - Real App Cache size & one-click cacheDir cleaner
+ * - Real TV In-App Updater via GitHub Releases (lucasc-afk/Crown-OS) + FileProvider install
  * - Real jump to Android native Settings (Settings.ACTION_SETTINGS)
- * - Quick shortcut to IPTV M3U Source Manager
  */
 @Composable
 fun CrownSystemToolsScreen(
@@ -57,6 +62,15 @@ fun CrownSystemToolsScreen(
     val scope = rememberCoroutineScope()
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var isCleaning by remember { mutableStateOf(false) }
+
+    // GitHub Releases Updater state
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<CrownReleaseInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("目前版本：v${CrownUpdater.currentVersionName()}") }
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadLabel by remember { mutableStateOf("") }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
 
     val primaryButtonFocus = remember { FocusRequester() }
 
@@ -84,24 +98,24 @@ fun CrownSystemToolsScreen(
         // LEFT PANEL: Real Hardware Storage, RAM & Cache Stats
         Column(
             modifier = Modifier
-                .weight(1.25f)
+                .weight(1.15f)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(20.dp))
                 .background(CrownColors.Surface1)
                 .border(1.5.dp, CrownColors.BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = "系統工具與硬體狀態",
                 color = CrownColors.TextPrimary,
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MetricStatCard(
                     label = "內部儲存空間（真實可用）",
@@ -121,7 +135,7 @@ fun CrownSystemToolsScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MetricStatCard(
                     label = "App 快取佔用（cacheDir）",
@@ -133,7 +147,7 @@ fun CrownSystemToolsScreen(
                 MetricStatCard(
                     label = "網路與 IPTV 資料庫",
                     value = networkStatus.label,
-                    sub = "${iptvSnapshot.playlists.size} 個清單・${iptvSnapshot.totalChannelCount} 頻道・${iptvSnapshot.favoriteKeys.size} 收藏",
+                    sub = "${iptvSnapshot.playlists.size} 清單 · ${iptvSnapshot.totalChannelCount} 頻道 · 有效 ${iptvSnapshot.validChannelCount}",
                     progress = null,
                     modifier = Modifier.weight(1f)
                 )
@@ -146,12 +160,12 @@ fun CrownSystemToolsScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0x2410B981))
                         .border(1.dp, Color(0x5534D399), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
                     Text(
                         text = feedbackMessage.orEmpty(),
                         color = Color(0xFFD1FAE5),
-                        fontSize = 13.5.sp
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -159,11 +173,11 @@ fun CrownSystemToolsScreen(
             Spacer(Modifier.weight(1f))
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CrownButton(
-                    text = if (isCleaning) "清理中..." else "一鍵清理 App 快取",
+                    text = if (isCleaning) "清理中..." else "一鍵清理快取",
                     primary = true,
                     enabled = !isCleaning,
                     modifier = Modifier.focusRequester(primaryButtonFocus),
@@ -195,29 +209,194 @@ fun CrownSystemToolsScreen(
             }
         }
 
-        // RIGHT PANEL: Real Android TV System Settings & IPTV Source Shortcut
+        // RIGHT PANEL: Real GitHub Releases In-App Updater + Android TV Settings
         Column(
             modifier = Modifier
-                .weight(0.95f)
+                .weight(1.05f)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(20.dp))
                 .background(CrownColors.Surface1)
                 .border(1.5.dp, CrownColors.BorderSubtle, RoundedCornerShape(20.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "裝置與系統設定",
+                text = "線上更新與裝置設定",
                 color = CrownColors.TextPrimary,
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold
             )
+
+            // REAL IN-APP UPDATER CARD (GitHub Releases -> FileProvider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0x143B82F6))
+                    .border(1.dp, Color(0x4463C7FF), RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CROWN OS 線上更新",
+                        color = CrownColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v${CrownUpdater.currentVersionName()}",
+                        color = CrownColors.AccentIce,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = updateStatusText,
+                    color = CrownColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+
+                val rel = updateInfo
+                if (rel != null && rel.isNewer && rel.changelog.isNotBlank()) {
+                    Text(
+                        text = rel.changelog,
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 17.sp
+                    )
+                }
+
+                if (isDownloadingApk) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = downloadLabel.ifBlank { "正在下載新版 APK..." },
+                            color = CrownColors.AccentIce,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x24FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(downloadProgress.coerceIn(0.03f, 1f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(CrownColors.AccentIce, CrownColors.Success)
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CrownButton(
+                        text = if (isCheckingUpdate) "檢查中..." else "檢查更新",
+                        primary = rel == null || !rel.isNewer,
+                        enabled = !isCheckingUpdate && !isDownloadingApk,
+                        onClick = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatusText = "正在連線 GitHub Releases (lucasc-afk/Crown-OS)..."
+                                CrownUpdater.checkForUpdate()
+                                    .onSuccess { info ->
+                                        updateInfo = info
+                                        updateStatusText = if (info.isNewer) {
+                                            "發現新版本 ${info.tagName}（${CrownSystemRepository.formatBytes(info.apkSizeBytes)}），可直接下載並安裝！"
+                                        } else {
+                                            "目前已是最新版本（最新 Release：${info.tagName}）"
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        updateStatusText = "檢查更新失敗：${err.message ?: "請檢查網路連線"}"
+                                    }
+                                isCheckingUpdate = false
+                            }
+                        }
+                    )
+
+                    if (rel != null && rel.isNewer && rel.apkDownloadUrl.isNotBlank()) {
+                        val readyFile = downloadedApkFile
+                        CrownButton(
+                            text = when {
+                                isDownloadingApk -> "下載中 ${(downloadProgress * 100).toInt()}%"
+                                readyFile != null && readyFile.exists() -> "立即安裝 ${rel.tagName}"
+                                else -> "下載並安裝 ${rel.tagName}"
+                            },
+                            primary = true,
+                            enabled = !isDownloadingApk,
+                            onClick = {
+                                if (CrownUpdater.needsUnknownSourcesPermission(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        "請先開啟「允許安裝未知應用程式」權限，返回後再點一次安裝",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    CrownUpdater.openUnknownSourcesSettings(context)
+                                    return@CrownButton
+                                }
+
+                                val existing = downloadedApkFile
+                                if (existing != null && existing.exists()) {
+                                    CrownUpdater.installDownloadedApk(context, existing)
+                                        .onFailure { err ->
+                                            updateStatusText = "喚起安裝程式失敗：${err.message}"
+                                        }
+                                    return@CrownButton
+                                }
+
+                                scope.launch {
+                                    isDownloadingApk = true
+                                    downloadProgress = 0f
+                                    downloadLabel = "開始下載 ${rel.apkName}..."
+                                    CrownUpdater.downloadApk(context, rel) { done, total ->
+                                        if (total > 0L) {
+                                            downloadProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                            downloadLabel = "下載中 ${(downloadProgress * 100).toInt()}%（${CrownSystemRepository.formatBytes(done)} / ${CrownSystemRepository.formatBytes(total)}）"
+                                        } else {
+                                            downloadLabel = "已下載 ${CrownSystemRepository.formatBytes(done)}"
+                                        }
+                                    }.onSuccess { apkFile ->
+                                        downloadedApkFile = apkFile
+                                        isDownloadingApk = false
+                                        updateStatusText = "下載完成，正在透過 FileProvider 開啟系統安裝畫面..."
+                                        CrownUpdater.installDownloadedApk(context, apkFile)
+                                            .onFailure { err ->
+                                                updateStatusText = "無法啟動安裝介面：${err.message}"
+                                            }
+                                    }.onFailure { err ->
+                                        isDownloadingApk = false
+                                        updateStatusText = "下載失敗：${err.message ?: "請稍後重試"}"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
 
             ActionTileCard(
                 title = "開啟 Android 原生系統設定",
                 subtitle = "直接呼叫系統 Settings（Wi-Fi、顯示、藍牙、儲存與裝置資訊）",
                 buttonText = "開啟系統設定",
-                primary = true,
+                primary = false,
                 onClick = {
                     val ok = CrownSystemRepository.openAndroidSystemSettings(context)
                     if (!ok) {
@@ -228,19 +407,10 @@ fun CrownSystemToolsScreen(
 
             ActionTileCard(
                 title = "IPTV M3U 播放清單管理",
-                subtitle = "管理內建「澳洲」清單，或新增其他國家的遠端 M3U 網址與本機檔案",
+                subtitle = "同步 11 區純 IPv4 總表，或新增自訂遠端 M3U 網址與本機檔案",
                 buttonText = "管理 M3U 來源",
                 primary = false,
                 onClick = onOpenM3uManager
-            )
-
-            Spacer(Modifier.weight(1f))
-
-            Text(
-                text = "CROWN OS · Release R8 最佳化架構\n低規電視防卡頓模式已啟用（無即時毛玻璃、按需啟動 Nuvio 服務）",
-                color = CrownColors.TextMuted,
-                fontSize = 12.sp,
-                lineHeight = 18.sp
             )
         }
     }
@@ -259,17 +429,17 @@ private fun MetricStatCard(
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0x0DFFFFFF))
             .border(1.dp, CrownColors.BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(text = label, color = CrownColors.TextSecondary, fontSize = 12.5.sp)
+        Text(text = label, color = CrownColors.TextSecondary, fontSize = 12.sp)
         Text(
             text = value,
             color = CrownColors.TextPrimary,
-            fontSize = 22.sp,
+            fontSize = 20.sp,
             fontWeight = FontWeight.ExtraBold
         )
-        Text(text = sub, color = CrownColors.TextMuted, fontSize = 11.5.sp, maxLines = 2)
+        Text(text = sub, color = CrownColors.TextMuted, fontSize = 11.sp, maxLines = 2)
         if (progress != null) {
             Spacer(Modifier.height(2.dp))
             Box(
@@ -309,20 +479,20 @@ private fun ActionTileCard(
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0x0DFFFFFF))
             .border(1.dp, CrownColors.BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
             color = CrownColors.TextPrimary,
-            fontSize = 16.sp,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
             text = subtitle,
             color = CrownColors.TextSecondary,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp
+            fontSize = 12.sp,
+            lineHeight = 17.sp
         )
         CrownButton(
             text = buttonText,

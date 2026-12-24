@@ -1,0 +1,38 @@
+name: Update Pure-IPv4 IPTV Playlist
+
+on:
+  schedule:
+    # Run daily at 03:00 UTC (14:00 AEDT / 11:00 Taipei)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  merge-iptv:
+    name: Merge & Commit Pure-IPv4 M3U8
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run IPv4 IPTV merger
+        run: python3 scripts/merge_iptv_ipv4.py
+
+      - name: Commit updated playlist and README stats
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add playlists/crown_ipv4.m3u8 README.md
+          if git diff --cached --quiet; then
+            echo "No playlist changes to commit."
+          else
+            git commit -m "chore(iptv): auto-update pure-IPv4 playlist & channel stats"
+            git push origin HEAD:main
+          fi

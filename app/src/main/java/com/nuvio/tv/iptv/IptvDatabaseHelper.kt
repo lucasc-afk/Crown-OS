@@ -7,8 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /**
- * Local SQLite cache for CROWN OS IPTV playlists, channels, favorites, and watch history.
- * Uses WAL mode and compiled batch insert statements for fast performance on low-end TVs.
+ * Local SQLite cache (v2) for CROWN OS IPTV playlists, channels, health probe results,
+ * smart deduplication flags, favorites, and watch history.
  */
 class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
@@ -18,13 +18,18 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
 ) {
     companion object {
         private const val DB_NAME = "crown_os_iptv.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         private const val TBL_PLAYLISTS = "iptv_playlists"
         private const val TBL_CHANNELS = "iptv_channels"
         private const val TBL_FAVORITES = "iptv_favorites"
         private const val TBL_RECENTS = "iptv_recents"
         private const val TBL_META = "iptv_meta"
+
+        private const val CHANNEL_COLS =
+            "id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer, health_status, latency_ms, http_code, checked_at"
+        private const val CHANNEL_COLS_ALIAS_C =
+            "c.id, c.stable_key, c.playlist_id, c.order_index, c.name, c.logo_url, c.group_name, c.tvg_id, c.stream_url, c.user_agent, c.referrer, c.health_status, c.latency_ms, c.http_code, c.checked_at"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -59,13 +64,18 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 tvg_id TEXT NOT NULL DEFAULT '',
                 stream_url TEXT NOT NULL,
                 user_agent TEXT NOT NULL DEFAULT '',
-                referrer TEXT NOT NULL DEFAULT ''
+                referrer TEXT NOT NULL DEFAULT '',
+                health_status INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT -1,
+                http_code INTEGER NOT NULL DEFAULT 0,
+                checked_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_playlist ON $TBL_CHANNELS(playlist_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_group ON $TBL_CHANNELS(group_name)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_stable ON $TBL_CHANNELS(stable_key)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_health ON $TBL_CHANNELS(health_status)")
 
         db.execSQL(
             """
@@ -94,7 +104,13 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial schema version 1
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE $TBL_CHANNELS ADD COLUMN health_status INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE $TBL_CHANNELS ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT -1") }
+            runCatching { db.execSQL("ALTER TABLE $TBL_CHANNELS ADD COLUMN http_code INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE $TBL_CHANNELS ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_health ON $TBL_CHANNELS(health_status)") }
+        }
     }
 
     fun getMeta(key: String): String? {
@@ -118,6 +134,17 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
+            // Preserve existing health probe results by stable_key so refreshes don't discard cached health!
+            val cachedHealth = HashMap<String, Triple<Int, Long, Int>>()
+            db.rawQuery(
+                "SELECT stable_key, health_status, latency_ms, http_code FROM $TBL_CHANNELS WHERE playlist_id = ? AND health_status != 0",
+                arrayOf(playlist.id)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    cachedHealth[c.getString(0)] = Triple(c.getInt(1), c.getLong(2), c.getInt(3))
+                }
+            }
+
             db.delete(TBL_CHANNELS, "playlist_id = ?", arrayOf(playlist.id))
 
             val pValues = ContentValues().apply {
@@ -134,12 +161,16 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val stmt = db.compileStatement(
                 """
                 INSERT OR REPLACE INTO $TBL_CHANNELS
-                (id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ($CHANNEL_COLS)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent()
             )
             stmt.use { compiled ->
                 for (ch in channels) {
+                    val prev = cachedHealth[ch.stableKey]
+                    val status = prev?.first ?: ch.healthStatus
+                    val latency = prev?.second ?: ch.latencyMs
+                    val code = prev?.third ?: ch.httpCode
                     compiled.clearBindings()
                     compiled.bindString(1, ch.id)
                     compiled.bindString(2, ch.stableKey)
@@ -152,6 +183,10 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     compiled.bindString(9, ch.streamUrl)
                     compiled.bindString(10, ch.userAgent)
                     compiled.bindString(11, ch.referrer)
+                    compiled.bindLong(12, status.toLong())
+                    compiled.bindLong(13, latency)
+                    compiled.bindLong(14, code.toLong())
+                    compiled.bindLong(15, ch.checkedAt)
                     compiled.executeInsert()
                 }
             }
@@ -159,6 +194,57 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
         } finally {
             db.endTransaction()
         }
+    }
+
+    fun updateChannelHealthBatch(updates: List<ChannelHealthUpdate>) {
+        if (updates.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val stmt = db.compileStatement(
+                "UPDATE $TBL_CHANNELS SET health_status = ?, latency_ms = ?, http_code = ?, checked_at = ? WHERE id = ?"
+            )
+            stmt.use { compiled ->
+                for (u in updates) {
+                    compiled.clearBindings()
+                    compiled.bindLong(1, u.healthStatus.toLong())
+                    compiled.bindLong(2, u.latencyMs)
+                    compiled.bindLong(3, u.httpCode.toLong())
+                    compiled.bindLong(4, u.checkedAt)
+                    compiled.bindString(5, u.channelId)
+                    compiled.executeUpdateDelete()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun deleteInvalidAndDuplicateChannels(): Int {
+        val db = writableDatabase
+        var removed = 0
+        db.beginTransaction()
+        try {
+            removed = db.delete(
+                TBL_CHANNELS,
+                "health_status = ? OR health_status = ?",
+                arrayOf(ChannelHealth.INVALID.toString(), ChannelHealth.DUPLICATE_HIDDEN.toString())
+            )
+            // Refresh channel_count per playlist
+            db.execSQL(
+                """
+                UPDATE $TBL_PLAYLISTS
+                SET channel_count = (
+                    SELECT COUNT(*) FROM $TBL_CHANNELS WHERE $TBL_CHANNELS.playlist_id = $TBL_PLAYLISTS.id
+                )
+                """.trimIndent()
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return removed
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -196,10 +282,25 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return list
     }
 
-    fun getTotalChannelCount(): Int {
-        readableDatabase.rawQuery("SELECT COUNT(*) FROM $TBL_CHANNELS", null).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
+    fun getHealthCounts(): IntArray {
+        // [totalVisible, valid, invalid, duplicateHidden]
+        val counts = IntArray(4)
+        readableDatabase.rawQuery(
+            """
+            SELECT
+                SUM(CASE WHEN health_status != ${ChannelHealth.DUPLICATE_HIDDEN} THEN 1 ELSE 0 END),
+                SUM(CASE WHEN health_status = ${ChannelHealth.VALID} THEN 1 ELSE 0 END),
+                SUM(CASE WHEN health_status = ${ChannelHealth.INVALID} THEN 1 ELSE 0 END),
+                SUM(CASE WHEN health_status = ${ChannelHealth.DUPLICATE_HIDDEN} THEN 1 ELSE 0 END)
+            FROM $TBL_CHANNELS
+            """.trimIndent(),
+            null
+        ).use { c ->
+            if (c.moveToFirst()) {
+                for (i in 0..3) counts[i] = if (c.isNull(i)) 0 else c.getInt(i)
+            }
         }
+        return counts
     }
 
     fun getFavoriteKeys(): Set<String> {
@@ -243,14 +344,26 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete(TBL_RECENTS, null, null)
     }
 
-    fun getGroupSummaries(): List<IptvGroupSummary> {
-        val total = getTotalChannelCount()
+    fun getGroupSummaries(onlyValid: Boolean = false): List<IptvGroupSummary> {
+        val filterClause = if (onlyValid) {
+            "health_status = ${ChannelHealth.VALID}"
+        } else {
+            "health_status != ${ChannelHealth.DUPLICATE_HIDDEN}"
+        }
+        val filterClauseC = if (onlyValid) {
+            "c.health_status = ${ChannelHealth.VALID}"
+        } else {
+            "c.health_status != ${ChannelHealth.DUPLICATE_HIDDEN}"
+        }
+
+        val total = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TBL_CHANNELS WHERE $filterClause", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val favCount = readableDatabase.rawQuery(
-            "SELECT COUNT(DISTINCT c.id) FROM $TBL_CHANNELS c INNER JOIN $TBL_FAVORITES f ON c.stable_key = f.stable_key",
+            "SELECT COUNT(DISTINCT c.id) FROM $TBL_CHANNELS c INNER JOIN $TBL_FAVORITES f ON c.stable_key = f.stable_key WHERE $filterClauseC",
             null
         ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val recentCount = readableDatabase.rawQuery(
-            "SELECT COUNT(DISTINCT c.id) FROM $TBL_CHANNELS c INNER JOIN $TBL_RECENTS r ON c.stable_key = r.stable_key",
+            "SELECT COUNT(DISTINCT c.id) FROM $TBL_CHANNELS c INNER JOIN $TBL_RECENTS r ON c.stable_key = r.stable_key WHERE $filterClauseC",
             null
         ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
@@ -259,35 +372,56 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
         result.add(IptvGroupSummary(IptvGroups.FAVORITES, "我的最愛", favCount))
         result.add(IptvGroupSummary(IptvGroups.RECENT, "最近觀看", recentCount))
 
-        // Place "澳洲" directly underneath 全部頻道 / 我的最愛 / 最近觀看, followed by all other groups alphabetically
-        val customGroups = ArrayList<IptvGroupSummary>()
+        val rawGroups = ArrayList<IptvGroupSummary>()
         readableDatabase.rawQuery(
-            "SELECT group_name, COUNT(*) FROM $TBL_CHANNELS GROUP BY group_name ORDER BY CASE WHEN group_name = ? THEN 0 ELSE 1 END, group_name COLLATE NOCASE ASC",
-            arrayOf(IptvGroups.BUILTIN_AU_GROUP)
+            "SELECT group_name, COUNT(*) FROM $TBL_CHANNELS WHERE $filterClause GROUP BY group_name",
+            null
         ).use { c ->
             while (c.moveToNext()) {
                 val grpName = c.getString(0).ifBlank { "未分類" }
-                val count = c.getInt(1)
-                customGroups.add(IptvGroupSummary(grpName, grpName, count))
+                rawGroups.add(IptvGroupSummary(grpName, grpName, c.getInt(1)))
             }
         }
-        result.addAll(customGroups)
+
+        val orderMap = IptvGroups.PREFERRED_REGION_ORDER.withIndex().associate { it.value to it.index }
+        rawGroups.sortWith(
+            compareBy<IptvGroupSummary> { orderMap[it.key] ?: Int.MAX_VALUE }
+                .thenBy { it.label.lowercase() }
+        )
+        result.addAll(rawGroups)
         return result
     }
 
-    fun queryChannels(groupKey: String, searchQuery: String): List<IptvChannel> {
+    fun queryChannels(
+        groupKey: String,
+        searchQuery: String,
+        onlyValid: Boolean = false,
+        includeDuplicateHidden: Boolean = false
+    ): List<IptvChannel> {
         val trimmed = searchQuery.trim()
         val likeArg = "%$trimmed%"
         val list = ArrayList<IptvChannel>()
+
+        val healthCond = when {
+            onlyValid -> "health_status = ${ChannelHealth.VALID}"
+            includeDuplicateHidden -> "1 = 1"
+            else -> "health_status != ${ChannelHealth.DUPLICATE_HIDDEN}"
+        }
+        val healthCondC = when {
+            onlyValid -> "c.health_status = ${ChannelHealth.VALID}"
+            includeDuplicateHidden -> "1 = 1"
+            else -> "c.health_status != ${ChannelHealth.DUPLICATE_HIDDEN}"
+        }
 
         val cursor: Cursor = when (groupKey) {
             IptvGroups.FAVORITES -> {
                 if (trimmed.isEmpty()) {
                     readableDatabase.rawQuery(
                         """
-                        SELECT c.id, c.stable_key, c.playlist_id, c.order_index, c.name, c.logo_url, c.group_name, c.tvg_id, c.stream_url, c.user_agent, c.referrer
+                        SELECT $CHANNEL_COLS_ALIAS_C
                         FROM $TBL_CHANNELS c
                         INNER JOIN $TBL_FAVORITES f ON c.stable_key = f.stable_key
+                        WHERE $healthCondC
                         ORDER BY f.added_at DESC, c.order_index ASC
                         """.trimIndent(),
                         null
@@ -295,10 +429,10 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 } else {
                     readableDatabase.rawQuery(
                         """
-                        SELECT c.id, c.stable_key, c.playlist_id, c.order_index, c.name, c.logo_url, c.group_name, c.tvg_id, c.stream_url, c.user_agent, c.referrer
+                        SELECT $CHANNEL_COLS_ALIAS_C
                         FROM $TBL_CHANNELS c
                         INNER JOIN $TBL_FAVORITES f ON c.stable_key = f.stable_key
-                        WHERE c.name LIKE ? OR c.group_name LIKE ?
+                        WHERE $healthCondC AND (c.name LIKE ? OR c.group_name LIKE ?)
                         ORDER BY f.added_at DESC, c.order_index ASC
                         """.trimIndent(),
                         arrayOf(likeArg, likeArg)
@@ -310,9 +444,10 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 if (trimmed.isEmpty()) {
                     readableDatabase.rawQuery(
                         """
-                        SELECT c.id, c.stable_key, c.playlist_id, c.order_index, c.name, c.logo_url, c.group_name, c.tvg_id, c.stream_url, c.user_agent, c.referrer
+                        SELECT $CHANNEL_COLS_ALIAS_C
                         FROM $TBL_CHANNELS c
                         INNER JOIN $TBL_RECENTS r ON c.stable_key = r.stable_key
+                        WHERE $healthCondC
                         ORDER BY r.watched_at DESC
                         LIMIT 100
                         """.trimIndent(),
@@ -321,10 +456,10 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 } else {
                     readableDatabase.rawQuery(
                         """
-                        SELECT c.id, c.stable_key, c.playlist_id, c.order_index, c.name, c.logo_url, c.group_name, c.tvg_id, c.stream_url, c.user_agent, c.referrer
+                        SELECT $CHANNEL_COLS_ALIAS_C
                         FROM $TBL_CHANNELS c
                         INNER JOIN $TBL_RECENTS r ON c.stable_key = r.stable_key
-                        WHERE c.name LIKE ? OR c.group_name LIKE ?
+                        WHERE $healthCondC AND (c.name LIKE ? OR c.group_name LIKE ?)
                         ORDER BY r.watched_at DESC
                         LIMIT 100
                         """.trimIndent(),
@@ -337,21 +472,22 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 if (trimmed.isEmpty()) {
                     readableDatabase.rawQuery(
                         """
-                        SELECT id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer
+                        SELECT $CHANNEL_COLS
                         FROM $TBL_CHANNELS
-                        ORDER BY CASE WHEN group_name = ? THEN 0 ELSE 1 END, playlist_id ASC, order_index ASC
+                        WHERE $healthCond
+                        ORDER BY playlist_id ASC, order_index ASC
                         """.trimIndent(),
-                        arrayOf(IptvGroups.BUILTIN_AU_GROUP)
+                        null
                     )
                 } else {
                     readableDatabase.rawQuery(
                         """
-                        SELECT id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer
+                        SELECT $CHANNEL_COLS
                         FROM $TBL_CHANNELS
-                        WHERE name LIKE ? OR group_name LIKE ?
-                        ORDER BY CASE WHEN group_name = ? THEN 0 ELSE 1 END, order_index ASC
+                        WHERE $healthCond AND (name LIKE ? OR group_name LIKE ?)
+                        ORDER BY order_index ASC
                         """.trimIndent(),
-                        arrayOf(likeArg, likeArg, IptvGroups.BUILTIN_AU_GROUP)
+                        arrayOf(likeArg, likeArg)
                     )
                 }
             }
@@ -360,9 +496,9 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 if (trimmed.isEmpty()) {
                     readableDatabase.rawQuery(
                         """
-                        SELECT id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer
+                        SELECT $CHANNEL_COLS
                         FROM $TBL_CHANNELS
-                        WHERE group_name = ?
+                        WHERE $healthCond AND group_name = ?
                         ORDER BY order_index ASC
                         """.trimIndent(),
                         arrayOf(groupKey)
@@ -370,9 +506,9 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 } else {
                     readableDatabase.rawQuery(
                         """
-                        SELECT id, stable_key, playlist_id, order_index, name, logo_url, group_name, tvg_id, stream_url, user_agent, referrer
+                        SELECT $CHANNEL_COLS
                         FROM $TBL_CHANNELS
-                        WHERE group_name = ? AND name LIKE ?
+                        WHERE $healthCond AND group_name = ? AND name LIKE ?
                         ORDER BY order_index ASC
                         """.trimIndent(),
                         arrayOf(groupKey, likeArg)
@@ -423,7 +559,11 @@ class IptvDatabaseHelper(context: Context) : SQLiteOpenHelper(
             tvgId = c.getString(7),
             streamUrl = c.getString(8),
             userAgent = c.getString(9),
-            referrer = c.getString(10)
+            referrer = c.getString(10),
+            healthStatus = c.getInt(11),
+            latencyMs = c.getLong(12),
+            httpCode = c.getInt(13),
+            checkedAt = c.getLong(14)
         )
     }
 }

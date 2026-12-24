@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag (e.g. v1.0.1)"
+        description: "GitHub Release tag (e.g. v1.1.0)"
         required: true
-        default: "v1.0.1"
+        default: "v1.1.0"
         type: string
 
 permissions:
@@ -29,8 +29,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle
+      - name: Setup Gradle with Cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
       - name: Prepare Release Keystore
         run: |
@@ -68,10 +71,19 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          RELEASE_NOTES="## CROWN OS ${RELEASE_TAG}
+
+- Original black-gold **CROWN OS** Adaptive Icon & Android TV Banner (320x180 / 640x360).
+- **Custom Home App Shortcuts**: Pin any installed TV app via \`+\`, long-press OK to reorder or remove.
+- **Auto-updated Pure-IPv4 Global IPTV** (\`playlists/crown_ipv4.m3u8\`) across 11 regions.
+- **One-Click Channel Health Probe** (7 concurrent, 7s timeout) + **Anti-False-Positive Smart Deduplication** (keeps fastest working stream per channel; strictly separates CCTV-1 vs CCTV-10 and CCTV-5 vs CCTV-5+).
+- **In-Player Quick Switch Drawer**: Press OK or Left while watching for semi-transparent region tabs & live keyword search.
+- **In-App TV Updater**: Check GitHub Releases directly from System Settings and install via FileProvider."
+
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" CROWN-OS-release.apk --clobber
           else
             gh release create "${RELEASE_TAG}" CROWN-OS-release.apk \
               --title "CROWN OS ${RELEASE_TAG}" \
-              --notes "CROWN OS ${RELEASE_TAG} (Independent package ID \`com.crownos.tv\`, app name \`CROWN OS\`, built-in Australian IPTV \`澳洲\` + Media3 ExoPlayer + Nuvio VOD)."
+              --notes "${RELEASE_NOTES}"
           fi

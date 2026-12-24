@@ -1,5 +1,7 @@
 package com.nuvio.tv.crownos
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -7,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -16,9 +19,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -38,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +56,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,7 +73,6 @@ import java.util.Locale
 
 enum class CrownTab(val label: String) {
     HOME("首頁"),
-    NUVIO("影視點播"),
     IPTV("電視直播"),
     APPS("電視應用"),
     SETTINGS("系統設定")
@@ -96,7 +103,7 @@ fun CrownTopHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top
         ) {
-            // Left: Brand Logo + Live Clock + Real Network Status + Search
+            // Left: Gold Crown Brand Logo + Live Clock + Real Network Status + Search
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -189,7 +196,7 @@ fun CrownTopHeader(
                 }
             }
 
-            // Right: 5 Top Navigation Pills
+            // Right: 4 Top Navigation Pills
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -219,7 +226,6 @@ fun CrownTopHeader(
 
         Spacer(Modifier.height(14.dp))
 
-        // Subtle divider matching the reference UI
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -242,8 +248,11 @@ fun CrownTopHeader(
 fun CrownOsHomeScreen(
     iptvSnapshot: IptvSnapshot,
     installedApps: List<InstalledTvApp>,
+    pinnedPackages: List<String>,
     metrics: CrownSystemMetrics,
-    onOpenNuvio: () -> Unit,
+    onTogglePinApp: (String) -> Unit,
+    onRemovePinApp: (String) -> Unit,
+    onMovePinApp: (String, Int) -> Unit,
     onOpenIptv: () -> Unit,
     onOpenFrequentChannel: (IptvChannel?) -> Unit,
     onOpenM3uManager: () -> Unit,
@@ -251,403 +260,743 @@ fun CrownOsHomeScreen(
     onOpenSystemTools: () -> Unit
 ) {
     val context = LocalContext.current
-    val initialHeroFocus = remember { FocusRequester() }
+    val initialFocus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        runCatching { initialHeroFocus.requestFocus() }
+    var showPinPicker by remember { mutableStateOf(false) }
+    var managingShortcutApp by remember { mutableStateOf<InstalledTvApp?>(null) }
+
+    val appsByPkg = remember(installedApps) { installedApps.associateBy { it.packageName } }
+    val pinnedApps = remember(pinnedPackages, appsByPkg) {
+        pinnedPackages.mapNotNull { appsByPkg[it] }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 40.dp, end = 40.dp, top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
-        // ==================== HERO ROW (2 LARGE CARDS) ====================
-        Row(
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .weight(1.55f)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(22.dp)
+                .fillMaxSize()
+                .padding(start = 40.dp, end = 40.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // LEFT HERO CARD — 影視點播 (Nuvio)
-            CrownFocusableSurface(
-                onClick = onOpenNuvio,
+            // ==================== HERO ROW: LEFT = 自訂捷徑入口, RIGHT = 電視直播 (IPTV) ====================
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .focusRequester(initialHeroFocus),
-                shape = RoundedCornerShape(22.dp),
-                backgroundBrush = CrownColors.HeroNuvioGradient,
-                unfocusedBorderColor = CrownColors.BorderSubtle,
-                focusScale = 1.028f
+                    .weight(1.55f)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(22.dp)
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Pure Compose angled poster collage (zero blur, ultra-fast)
-                    NuvioCollageArtwork(modifier = Modifier.fillMaxSize())
-
-                    // Smooth dark readability mask on left & bottom
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    0.0f to Color(0xF5122034),
-                                    0.42f to Color(0xE8101C2E),
-                                    0.72f to Color(0x700E1828),
-                                    1.0f to Color(0x220C1421)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color(0x140A111D),
-                                    0.55f to Color(0x550A111D),
-                                    1.0f to Color(0xE80A111D)
-                                )
-                            )
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(28.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        NuvioRibbonLogo(modifier = Modifier.size(42.dp))
-                        Text(
-                            text = "影視點播 (Nuvio)",
-                            color = Color.White,
-                            fontSize = 27.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "進入 Nuvio 影視系統・電影、劇集、動漫",
-                            color = Color(0xFFA7BAD0),
-                            fontSize = 14.5.sp
-                        )
-                    }
-                }
-            }
-
-            // RIGHT HERO CARD — 電視直播 (IPTV)
-            CrownFocusableSurface(
-                onClick = onOpenIptv,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(22.dp),
-                backgroundBrush = CrownColors.HeroIptvGradient,
-                unfocusedBorderColor = CrownColors.BorderSubtle,
-                focusScale = 1.028f
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Stylized multi-screen broadcast wall artwork
-                    IptvWallArtwork(modifier = Modifier.fillMaxSize())
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    0.0f to Color(0xF5141E2E),
-                                    0.42f to Color(0xE6111A28),
-                                    0.74f to Color(0x660E1622),
-                                    1.0f to Color(0x1F0C121D)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color(0x140A101A),
-                                    0.55f to Color(0x550A101A),
-                                    1.0f to Color(0xEA0A101A)
-                                )
-                            )
-                    )
-
-                    // Live channel count pill at top-left
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(22.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xB8090F19))
-                            .border(1.dp, CrownColors.BorderMedium, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(CrownColors.Success)
-                        )
-                        val countLabel = if (iptvSnapshot.totalChannelCount > 0) {
-                            "已載入 ${iptvSnapshot.totalChannelCount} 個頻道（含澳洲）"
-                        } else if (iptvSnapshot.isLoading) {
-                            "正在載入內建澳洲清單..."
-                        } else {
-                            "點擊管理 M3U 清單"
-                        }
-                        Text(
-                            text = countLabel,
-                            color = Color(0xFFD2E2F5),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(28.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color(0x990E1624))
-                                .border(2.dp, Color(0xFFC9D6E7), RoundedCornerShape(9.dp))
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "IPTV",
-                                color = Color(0xFFE8F0FA),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.2.sp
-                            )
-                        }
-                        Text(
-                            text = "電視直播 (IPTV)",
-                            color = Color.White,
-                            fontSize = 27.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "進入 IPTV 直播系統・支援 M3U 播放與上下鍵換台",
-                            color = Color(0xFFA7BAD0),
-                            fontSize = 14.5.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        // ==================== BOTTOM SHORTCUT ROW (4 REAL CARDS) ====================
-        Row(
-            modifier = Modifier
-                .weight(0.75f)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            // 1. 常用頻道 (Real Favorites / Recents from SQLite)
-            val frequentList = iptvSnapshot.frequentChannels
-            CrownFocusableSurface(
-                onClick = { onOpenFrequentChannel(frequentList.firstOrNull()) },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
-                backgroundBrush = CrownColors.CardGradient,
-                focusScale = 1.045f
-            ) {
+                // LEFT HERO PANEL — 自訂捷徑入口 (Replaces broken Nuvio card)
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(CrownColors.HeroNuvioGradient)
+                        .border(1.5.dp, CrownColors.BorderSubtle, RoundedCornerShape(22.dp))
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "常用頻道",
-                            color = CrownColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        ShortcutBadge("${frequentList.size} 頻道")
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "自訂捷徑入口",
+                                color = Color.White,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "按「+」釘選電視 App・長按 OK 可調整順序或移除",
+                                color = Color(0xFFA7BAD0),
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        ShortcutBadge("${pinnedApps.size} 已釘選")
                     }
 
-                    if (frequentList.isEmpty()) {
-                        Text(
-                            text = "收藏或觀看頻道後顯示於此，點擊直接開播",
-                            color = CrownColors.TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(pinnedApps, key = { _, app -> app.packageName }) { idx, app ->
+                            val mod = if (idx == 0) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                                    .focusRequester(initialFocus)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                            }
+                            CrownFocusableSurface(
+                                onClick = {
+                                    val ok = CrownSystemRepository.launchApp(context, app.packageName)
+                                    if (!ok) {
+                                        Toast.makeText(context, "無法啟動 ${app.label}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onLongClick = {
+                                    managingShortcutApp = app
+                                },
+                                modifier = mod,
+                                shape = RoundedCornerShape(14.dp),
+                                backgroundColor = Color(0x1AFFFFFF),
+                                focusedBackgroundColor = Color(0x3663C7FF),
+                                unfocusedBorderColor = CrownColors.BorderSubtle,
+                                focusScale = 1.05f,
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(Color(0x18FFFFFF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (app.iconBitmap != null) {
+                                            Image(
+                                                bitmap = app.iconBitmap.asImageBitmap(),
+                                                contentDescription = app.label,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(4.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = channelInitials(app.label),
+                                                color = CrownColors.AccentIce,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(
+                                        text = app.label,
+                                        color = CrownColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+
+                        // "+" Add Shortcut tile
+                        item(key = "__add_shortcut_tile__") {
+                            val addMod = if (pinnedApps.isEmpty()) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                                    .focusRequester(initialFocus)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                            }
+                            CrownFocusableSurface(
+                                onClick = { showPinPicker = true },
+                                modifier = addMod,
+                                shape = RoundedCornerShape(14.dp),
+                                backgroundColor = Color(0x1663C7FF),
+                                focusedBackgroundColor = Color(0x3863C7FF),
+                                unfocusedBorderColor = Color(0x4D63C7FF),
+                                focusScale = 1.05f,
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x2863C7FF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "新增捷徑",
+                                            tint = CrownColors.AccentIce,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(
+                                        text = "新增捷徑",
+                                        color = CrownColors.AccentIce,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // RIGHT HERO CARD — 電視直播 (IPTV)
+                CrownFocusableSurface(
+                    onClick = onOpenIptv,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(22.dp),
+                    backgroundBrush = CrownColors.HeroIptvGradient,
+                    unfocusedBorderColor = CrownColors.BorderSubtle,
+                    focusScale = 1.028f
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        IptvWallArtwork(modifier = Modifier.fillMaxSize())
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to Color(0xF5141E2E),
+                                        0.42f to Color(0xE6111A28),
+                                        0.74f to Color(0x660E1622),
+                                        1.0f to Color(0x1F0C121D)
+                                    )
+                                )
                         )
-                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color(0x140A101A),
+                                        0.55f to Color(0x550A101A),
+                                        1.0f to Color(0xEA0A101A)
+                                    )
+                                )
+                        )
+
+                        // Live channel count pill at top-left
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(22.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xB8090F19))
+                                .border(1.dp, CrownColors.BorderMedium, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(CrownColors.Success)
+                            )
+                            val countLabel = if (iptvSnapshot.totalChannelCount > 0) {
+                                "已載入 ${iptvSnapshot.totalChannelCount} 個純 IPv4 頻道"
+                            } else if (iptvSnapshot.isLoading) {
+                                "正在同步最新雲端純 IPv4 總表..."
+                            } else {
+                                "點擊管理 M3U 清單"
+                            }
+                            Text(
+                                text = countLabel,
+                                color = Color(0xFFD2E2F5),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0x990E1624))
+                                    .border(2.dp, Color(0xFFC9D6E7), RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "IPTV",
+                                    color = Color(0xFFE8F0FA),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.2.sp
+                                )
+                            }
+                            Text(
+                                text = "電視直播 (IPTV)",
+                                color = Color.White,
+                                fontSize = 27.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "11 區純 IPv4 總表・一鍵測速去重・全螢幕換台",
+                                color = Color(0xFFA7BAD0),
+                                fontSize = 14.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ==================== BOTTOM SHORTCUT ROW (4 REAL CARDS) ====================
+            Row(
+                modifier = Modifier
+                    .weight(0.75f)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                // 1. 常用頻道
+                val frequentList = iptvSnapshot.frequentChannels
+                CrownFocusableSurface(
+                    onClick = { onOpenFrequentChannel(frequentList.firstOrNull()) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundBrush = CrownColors.CardGradient,
+                    focusScale = 1.045f
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            frequentList.take(4).forEach { ch ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(Color(0xEBFFFFFF)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (ch.logoUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(ch.logoUrl)
-                                                .size(Size(84, 84))
-                                                .crossfade(false)
-                                                .build(),
-                                            contentDescription = ch.name,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(3.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = channelInitials(ch.name),
-                                            color = Color(0xFF0E1624),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1
-                                        )
+                            Text(
+                                text = "常用頻道",
+                                color = CrownColors.TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ShortcutBadge("${frequentList.size} 頻道")
+                        }
+
+                        if (frequentList.isEmpty()) {
+                            Text(
+                                text = "收藏或觀看頻道後顯示於此，點擊直接開播",
+                                color = CrownColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                frequentList.take(4).forEach { ch ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(Color(0xEBFFFFFF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (ch.logoUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(context)
+                                                    .data(ch.logoUrl)
+                                                    .size(Size(84, 84))
+                                                    .crossfade(false)
+                                                    .build(),
+                                                contentDescription = ch.name,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(3.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = channelInitials(ch.name),
+                                                color = Color(0xFF0E1624),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // 2. 匯入 M3U
-            CrownFocusableSurface(
-                onClick = onOpenM3uManager,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
-                backgroundBrush = CrownColors.CardGradient,
-                focusScale = 1.045f
-            ) {
-                Column(
+                // 2. 匯入 M3U
+                CrownFocusableSurface(
+                    onClick = onOpenM3uManager,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundBrush = CrownColors.CardGradient,
+                    focusScale = 1.045f
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "匯入 M3U",
-                            color = CrownColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        ShortcutBadge("${iptvSnapshot.playlists.size} 清單")
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Text(
-                            text = "新增遠端網址或本機 M3U",
-                            color = CrownColors.TextSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.PlaylistPlay,
-                                contentDescription = null,
-                                tint = Color(0xFF9EB3CA),
-                                modifier = Modifier.size(30.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "匯入 M3U",
+                                color = CrownColors.TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                                tint = CrownColors.AccentIce,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            ShortcutBadge("${iptvSnapshot.playlists.size} 清單")
                         }
-                    }
-                }
-            }
 
-            // 3. 電視應用 (Real Installed TV App Icons)
-            CrownFocusableSurface(
-                onClick = onOpenApps,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
-                backgroundBrush = CrownColors.CardGradient,
-                focusScale = 1.045f
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "電視應用",
-                            color = CrownColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        ShortcutBadge("${installedApps.size} 應用")
-                    }
-
-                    if (installedApps.isEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Bottom
                         ) {
                             Text(
-                                text = "讀取電視已安裝應用程式",
+                                text = "新增遠端網址或本機 M3U",
                                 color = CrownColors.TextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
                             )
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = null,
-                                tint = Color(0xFF9EB3CA),
-                                modifier = Modifier.size(28.dp)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.PlaylistPlay,
+                                    contentDescription = null,
+                                    tint = Color(0xFF9EB3CA),
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = CrownColors.AccentIce,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
-                    } else {
+                    }
+                }
+
+                // 3. 電視應用
+                CrownFocusableSurface(
+                    onClick = onOpenApps,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundBrush = CrownColors.CardGradient,
+                    focusScale = 1.045f
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            installedApps.take(4).forEach { app ->
+                            Text(
+                                text = "電視應用",
+                                color = CrownColors.TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ShortcutBadge("${installedApps.size} 應用")
+                        }
+
+                        if (installedApps.isEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Text(
+                                    text = "讀取電視已安裝應用程式",
+                                    color = CrownColors.TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Apps,
+                                    contentDescription = null,
+                                    tint = Color(0xFF9EB3CA),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                installedApps.take(4).forEach { app ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(Color(0x1AFFFFFF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (app.iconBitmap != null) {
+                                            Image(
+                                                bitmap = app.iconBitmap.asImageBitmap(),
+                                                contentDescription = app.label,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(3.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = channelInitials(app.label),
+                                                color = CrownColors.TextPrimary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. 系統工具
+                CrownFocusableSurface(
+                    onClick = onOpenSystemTools,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundBrush = CrownColors.CardGradient,
+                    focusScale = 1.045f
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "系統工具",
+                                color = CrownColors.TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val freeTag = if (metrics.availStorageBytes > 0L) {
+                                "剩餘 ${CrownSystemRepository.formatBytes(metrics.availStorageBytes)}"
+                            } else {
+                                "更新 / 儲存"
+                            }
+                            ShortcutBadge(freeTag)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Text(
+                                text = "檢查更新、記憶體與清快取",
+                                color = CrownColors.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                    tint = Color(0xFFCBD5E1),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = null,
+                                    tint = CrownColors.AccentIce,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== PIN APPS PICKER OVERLAY ("+") ====================
+        if (showPinPicker) {
+            PinAppsPickerOverlay(
+                installedApps = installedApps,
+                pinnedPackages = pinnedPackages,
+                onTogglePin = onTogglePinApp,
+                onDismiss = { showPinPicker = false }
+            )
+        }
+
+        // ==================== LONG-PRESS SHORTCUT MANAGER OVERLAY ====================
+        val managedApp = managingShortcutApp
+        if (managedApp != null) {
+            val currentIdx = pinnedPackages.indexOf(managedApp.packageName)
+            ShortcutManageOverlay(
+                app = managedApp,
+                canMoveEarlier = currentIdx > 0,
+                canMoveLater = currentIdx in 0 until pinnedPackages.lastIndex,
+                onMoveEarlier = { onMovePinApp(managedApp.packageName, -1) },
+                onMoveLater = { onMovePinApp(managedApp.packageName, +1) },
+                onRemove = {
+                    onRemovePinApp(managedApp.packageName)
+                    managingShortcutApp = null
+                },
+                onDismiss = { managingShortcutApp = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PinAppsPickerOverlay(
+    installedApps: List<InstalledTvApp>,
+    pinnedPackages: List<String>,
+    onTogglePin: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { closeFocus.requestFocus() } }
+    BackHandler(enabled = true) { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDC04070D))
+            .padding(horizontal = 46.dp, vertical = 26.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(20.dp))
+                .background(CrownColors.Surface1)
+                .border(1.5.dp, Color(0x5563C7FF), RoundedCornerShape(20.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "選擇要釘選至首頁的應用程式",
+                        color = CrownColors.TextPrimary,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "勾選裝置已安裝的 App（如 Stremio、YouTube）即自動儲存至自訂捷徑列",
+                        color = CrownColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+                CrownButton(
+                    text = "完成",
+                    primary = true,
+                    modifier = Modifier.focusRequester(closeFocus),
+                    onClick = onDismiss
+                )
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(installedApps, key = { it.packageName }) { app ->
+                    val isPinned = pinnedPackages.contains(app.packageName)
+                    CrownFocusableSurface(
+                        onClick = { onTogglePin(app.packageName) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(112.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        backgroundColor = if (isPinned) Color(0x2E3B82F6) else Color(0x0EFFFFFF),
+                        focusedBackgroundColor = Color(0x3863C7FF),
+                        unfocusedBorderColor = if (isPinned) Color(0x8863C7FF) else CrownColors.BorderSubtle,
+                        focusScale = 1.04f
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isPinned) CrownColors.Success else Color(0x1EFFFFFF))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isPinned) "✓ 已釘選" else "+ 釘選",
+                                    color = if (isPinned) Color(0xFF04140D) else CrownColors.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.align(Alignment.CenterStart),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(Color(0x1AFFFFFF)),
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0x18FFFFFF)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (app.iconBitmap != null) {
@@ -657,85 +1006,111 @@ fun CrownOsHomeScreen(
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .padding(3.dp)
+                                                .padding(4.dp)
                                         )
                                     } else {
                                         Text(
                                             text = channelInitials(app.label),
-                                            color = CrownColors.TextPrimary,
-                                            fontSize = 10.sp,
+                                            color = CrownColors.AccentIce,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
+                                Text(
+                                    text = app.label,
+                                    color = CrownColors.TextPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
 
-            // 4. 系統工具 (Real Free Storage + Tools Icon)
-            CrownFocusableSurface(
-                onClick = onOpenSystemTools,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
-                backgroundBrush = CrownColors.CardGradient,
-                focusScale = 1.045f
+@Composable
+private fun ShortcutManageOverlay(
+    app: InstalledTvApp,
+    canMoveEarlier: Boolean,
+    canMoveLater: Boolean,
+    onMoveEarlier: () -> Unit,
+    onMoveLater: () -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    BackHandler(enabled = true) { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xD804070D)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(CrownColors.Surface1)
+                .border(1.5.dp, Color(0x6663C7FF), RoundedCornerShape(20.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "管理捷徑：${app.label}",
+                color = CrownColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "調整此 App 在首頁自訂捷徑列的位置，或將其移除（不會解除安裝 App）。",
+                color = CrownColors.TextSecondary,
+                fontSize = 13.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(
+                CrownButton(
+                    text = "← 往前移",
+                    enabled = canMoveEarlier,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "系統工具",
-                            color = CrownColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val freeTag = if (metrics.availStorageBytes > 0L) {
-                            "剩餘 ${CrownSystemRepository.formatBytes(metrics.availStorageBytes)}"
-                        } else {
-                            "儲存 / RAM"
-                        }
-                        ShortcutBadge(freeTag)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Text(
-                            text = "記憶體、清快取與系統設定",
-                            color = CrownColors.TextSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = null,
-                                tint = Color(0xFFCBD5E1),
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Speed,
-                                contentDescription = null,
-                                tint = CrownColors.AccentIce,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                    }
-                }
+                        .weight(1f)
+                        .focusRequester(firstFocus),
+                    onClick = onMoveEarlier
+                )
+                CrownButton(
+                    text = "往後移 →",
+                    enabled = canMoveLater,
+                    modifier = Modifier.weight(1f),
+                    onClick = onMoveLater
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CrownButton(
+                    text = "移除捷徑",
+                    danger = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onRemove
+                )
+                CrownButton(
+                    text = "完成",
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
             }
         }
     }
@@ -766,7 +1141,7 @@ private fun CrownEmblemIcon(modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
         val grad = Brush.linearGradient(
-            colors = listOf(Color(0xFF8CE0FF), Color(0xFF38BDF8), Color(0xFF2563EB)),
+            colors = listOf(Color(0xFFFEF08A), Color(0xFFF59E0B), Color(0xFFB45309)),
             start = Offset(0f, 0f),
             end = Offset(w, h)
         )
@@ -787,104 +1162,9 @@ private fun CrownEmblemIcon(modifier: Modifier = Modifier) {
             size = androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.09f),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(h * 0.045f, h * 0.045f)
         )
-        drawCircle(color = Color(0xFFB8ECFF), radius = w * 0.055f, center = Offset(w * 0.50f, h * 0.12f))
-        drawCircle(color = Color(0xFF7DD3FC), radius = w * 0.042f, center = Offset(w * 0.08f, h * 0.23f))
-        drawCircle(color = Color(0xFF7DD3FC), radius = w * 0.042f, center = Offset(w * 0.92f, h * 0.23f))
-    }
-}
-
-@Composable
-private fun NuvioRibbonLogo(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF8BE0FF), Color(0xFF3B82F6), Color(0xFF1D4ED8)),
-            start = Offset(0f, 0f),
-            end = Offset(w, h)
-        )
-        val path = Path().apply {
-            moveTo(w * 0.18f, h * 0.86f)
-            lineTo(w * 0.18f, h * 0.16f)
-            lineTo(w * 0.34f, h * 0.16f)
-            lineTo(w * 0.68f, h * 0.62f)
-            lineTo(w * 0.68f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.86f)
-            lineTo(w * 0.68f, h * 0.86f)
-            lineTo(w * 0.34f, h * 0.40f)
-            lineTo(w * 0.34f, h * 0.86f)
-            close()
-        }
-        drawPath(path, brush = brush)
-    }
-}
-
-@Composable
-private fun NuvioCollageArtwork(modifier: Modifier = Modifier) {
-    val tileColors = remember {
-        listOf(
-            listOf(Color(0xFF2B4C7E), Color(0xFF101B30)),
-            listOf(Color(0xFF7C3F2C), Color(0xFF231114)),
-            listOf(Color(0xFF2B6B64), Color(0xFF0D2224)),
-            listOf(Color(0xFF3C346E), Color(0xFF131126)),
-            listOf(Color(0xFF9A652E), Color(0xFF28190D)),
-            listOf(Color(0xFF6D2C3B), Color(0xFF1D0D14)),
-            listOf(Color(0xFF1F5578), Color(0xFF0D1C2B)),
-            listOf(Color(0xFF4B5563), Color(0xFF141922)),
-            listOf(Color(0xFF2D5D43), Color(0xFF0F2018))
-        )
-    }
-    Box(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxWidth(0.64f)
-                .fillMaxHeight(1.22f)
-                .rotate(-9f)
-                .padding(end = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            for (row in 0..2) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (col in 0..2) {
-                        val palette = tileColors[row * 3 + col]
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Brush.verticalGradient(palette))
-                                .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(9.dp))
-                                .padding(8.dp),
-                            contentAlignment = Alignment.BottomStart
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.7f)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color(0x70FFFFFF))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.45f)
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color(0x40FFFFFF))
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        drawCircle(color = Color(0xFFFEF9C3), radius = w * 0.055f, center = Offset(w * 0.50f, h * 0.12f))
+        drawCircle(color = Color(0xFFFDE047), radius = w * 0.042f, center = Offset(w * 0.08f, h * 0.23f))
+        drawCircle(color = Color(0xFFFDE047), radius = w * 0.042f, center = Offset(w * 0.92f, h * 0.23f))
     }
 }
 

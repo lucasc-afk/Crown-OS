@@ -2,9 +2,10 @@ package com.nuvio.tv.crownos
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -83,6 +84,7 @@ object CrownColors {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CrownFocusableSurface(
     onClick: () -> Unit,
@@ -97,6 +99,7 @@ fun CrownFocusableSurface(
     focusedBorderWidth: Dp = 2.5.dp,
     focusScale: Float = 1.045f,
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     contentAlignment: Alignment = Alignment.TopStart,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
@@ -136,11 +139,12 @@ fun CrownFocusableSurface(
                 color = if (isFocused && enabled) focusedBorderColor else unfocusedBorderColor,
                 shape = shape
             )
-            .clickable(
+            .combinedClickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             ),
         contentAlignment = contentAlignment
     ) {

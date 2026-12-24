@@ -1,6 +1,7 @@
 package com.nuvio.tv.iptv
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -61,22 +64,25 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * TV-optimized IPTV browse screen:
- * - Left pane: 頻道分類 (全部頻道, 我的最愛, 最近觀看, 澳洲, plus user-added groups)
- * - Right pane: Keyword search bar + "+ M3U 來源管理" + high-FPS LazyColumn channel list with Coil size-capped logos
- * - Full in-tree M3U Source Manager overlay supporting remote URLs, local SAF files, refresh, and delete.
+ * TV-optimized IPTV browse screen with:
+ * - Left pane: 頻道分類 (全部頻道, 我的最愛, 最近觀看, 中國大陸, 台灣, 澳洲, 紐西蘭, 美國, 英國, 加拿大, 日本, 韓國, 以色列, 體育／網球...)
+ * - Top toolbar: Keyword search + "偵測有效頻道" (7 concurrent, 7s timeout + smart dedup) + "只顯示有效" toggle + "刪除失效" + "+ M3U 來源管理"
+ * - Live probe progress bar showing real-time valid / invalid / dedup counts
+ * - Channel rows with health status & latency badges
  */
 @Composable
 fun IptvBrowseScreen(
     snapshot: IptvSnapshot,
     repository: IptvRepository,
-    initialGroupKey: String = IptvGroups.BUILTIN_AU_GROUP,
+    initialGroupKey: String = IptvGroups.ALL,
     openM3uManagerInitially: Boolean = false,
     focusSearchInitially: Boolean = false,
-    onPlayChannel: (channels: List<IptvChannel>, selected: IptvChannel) -> Unit
+    onPlayChannel: (channels: List<IptvChannel>, selected: IptvChannel, selectedGroupKey: String, onlyValid: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val probeProgress by repository.probeProgress.collectAsState()
 
     var selectedGroupKey by remember(initialGroupKey) {
         mutableStateOf(
@@ -84,6 +90,7 @@ fun IptvBrowseScreen(
         )
     }
     var searchQuery by remember { mutableStateOf("") }
+    var onlyValidEnabled by remember { mutableStateOf(false) }
     var channels by remember { mutableStateOf<List<IptvChannel>>(emptyList()) }
     var isQuerying by remember { mutableStateOf(false) }
     var showM3uManager by remember(openM3uManagerInitially) { mutableStateOf(openM3uManagerInitially) }
@@ -91,21 +98,24 @@ fun IptvBrowseScreen(
     val searchFocusRequester = remember { FocusRequester() }
     val firstGroupFocusRequester = remember { FocusRequester() }
 
-    // Ensure selectedGroupKey falls back cleanly if a group was deleted, or lands on "澳洲" once seeded
     LaunchedEffect(snapshot.groups) {
         if (snapshot.groups.none { it.key == selectedGroupKey }) {
-            selectedGroupKey = if (snapshot.groups.any { it.key == IptvGroups.BUILTIN_AU_GROUP }) {
-                IptvGroups.BUILTIN_AU_GROUP
-            } else {
-                IptvGroups.ALL
-            }
+            selectedGroupKey = IptvGroups.ALL
         }
     }
 
-    // Re-query SQLite on Dispatchers.IO whenever group, search, or snapshot changes
-    LaunchedEffect(selectedGroupKey, searchQuery, snapshot.totalChannelCount, snapshot.favoriteKeys, snapshot.playlists) {
+    LaunchedEffect(
+        selectedGroupKey,
+        searchQuery,
+        onlyValidEnabled,
+        snapshot.totalChannelCount,
+        snapshot.validChannelCount,
+        snapshot.invalidChannelCount,
+        snapshot.favoriteKeys,
+        snapshot.playlists
+    ) {
         isQuerying = true
-        channels = repository.queryChannels(selectedGroupKey, searchQuery)
+        channels = repository.queryChannels(selectedGroupKey, searchQuery, onlyValid = onlyValidEnabled)
         isQuerying = false
     }
 
@@ -117,20 +127,21 @@ fun IptvBrowseScreen(
         }
     }
 
+    val selectedGroupLabel = snapshot.groups.firstOrNull { it.key == selectedGroupKey }?.label ?: "全部頻道"
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Toolbar Row: Search + M3U Source Manager
+            // Toolbar Row: Search + Probe + Valid-Only Toggle + Delete Invalid + M3U Source Manager
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TvTextFieldBox(
@@ -138,23 +149,137 @@ fun IptvBrowseScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = "搜尋頻道名稱或分類...",
                         modifier = Modifier
-                            .width(360.dp)
+                            .width(240.dp)
                             .focusRequester(searchFocusRequester)
                     )
                     if (searchQuery.isNotBlank()) {
                         CrownButton(
                             text = "清除",
                             onClick = { searchQuery = "" },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
                 }
 
-                CrownButton(
-                    text = "+ M3U 來源管理",
-                    primary = true,
-                    onClick = { showM3uManager = true }
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CrownButton(
+                        text = if (probeProgress.isRunning) "停止偵測" else "偵測有效頻道",
+                        primary = !probeProgress.isRunning,
+                        danger = probeProgress.isRunning,
+                        onClick = {
+                            if (probeProgress.isRunning) {
+                                repository.stopChannelProbe()
+                            } else {
+                                repository.startChannelProbe(selectedGroupKey, selectedGroupLabel)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    )
+
+                    CrownFocusableSurface(
+                        onClick = { onlyValidEnabled = !onlyValidEnabled },
+                        shape = RoundedCornerShape(12.dp),
+                        backgroundColor = if (onlyValidEnabled) Color(0x3334D399) else CrownColors.Surface2,
+                        focusedBackgroundColor = Color(0x3863C7FF),
+                        unfocusedBorderColor = if (onlyValidEnabled) Color(0x8834D399) else CrownColors.BorderMedium,
+                        focusScale = 1.05f,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (onlyValidEnabled) "✓ 只顯示有效" else "只顯示有效",
+                            color = if (onlyValidEnabled) Color(0xFFA7F3D0) else CrownColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+
+                    if (snapshot.invalidChannelCount > 0 || snapshot.duplicateHiddenCount > 0) {
+                        CrownButton(
+                            text = "刪除失效 (${snapshot.invalidChannelCount})",
+                            danger = true,
+                            enabled = !probeProgress.isRunning,
+                            onClick = {
+                                scope.launch {
+                                    val removed = repository.deleteInvalidChannels()
+                                    Toast.makeText(
+                                        context,
+                                        "已清除 $removed 條失效／重複頻道",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp)
+                        )
+                    }
+
+                    CrownButton(
+                        text = "+ M3U 管理",
+                        onClick = { showM3uManager = true },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            // Live Probe Progress Bar (visible while running or right after completion)
+            if (probeProgress.total > 0 && (probeProgress.isRunning || probeProgress.checked == probeProgress.total)) {
+                val pct = (probeProgress.checked.toFloat() / probeProgress.total.coerceAtLeast(1).toFloat())
+                    .coerceIn(0f, 1f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x1E1E3A5F))
+                        .border(1.dp, Color(0x4463C7FF), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val stateTitle = if (probeProgress.isRunning) {
+                            "正在偵測「${probeProgress.scopeLabel}」有效頻道（7 並發 · 7 秒逾時）"
+                        } else {
+                            "「${probeProgress.scopeLabel}」偵測與智慧去重完成"
+                        }
+                        Text(
+                            text = stateTitle,
+                            color = CrownColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${probeProgress.checked}/${probeProgress.total} (${(pct * 100).toInt()}%) · 有效 ${probeProgress.validCount} · 失效 ${probeProgress.invalidCount} · 去重隱藏 ${probeProgress.duplicateHiddenCount}",
+                            color = CrownColors.AccentIce,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x22FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(pct.coerceAtLeast(0.02f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(CrownColors.AccentIce, CrownColors.Success)
+                                    )
+                                )
+                        )
+                    }
+                }
             }
 
             // Two-Pane Workspace: Groups (Left) + Channels (Right)
@@ -167,7 +292,7 @@ fun IptvBrowseScreen(
                 // LEFT: 頻道分類
                 Column(
                     modifier = Modifier
-                        .width(245.dp)
+                        .width(235.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(16.dp))
                         .background(CrownColors.Surface1)
@@ -176,7 +301,7 @@ fun IptvBrowseScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -227,7 +352,7 @@ fun IptvBrowseScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -274,22 +399,21 @@ fun IptvBrowseScreen(
                         .background(CrownColors.Surface1)
                         .border(1.dp, CrownColors.BorderSubtle, RoundedCornerShape(16.dp))
                 ) {
-                    val headingLabel = snapshot.groups.firstOrNull { it.key == selectedGroupKey }?.label ?: "頻道列表"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = headingLabel,
+                            text = selectedGroupLabel + if (onlyValidEnabled) "（僅有效頻道）" else "",
                             color = CrownColors.TextPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${channels.size} 個頻道・按 OK 立即全螢幕播放",
+                            text = "${channels.size} 台 · 有效 ${snapshot.validChannelCount} · 失效 ${snapshot.invalidChannelCount}",
                             color = CrownColors.TextSecondary,
                             fontSize = 12.5.sp
                         )
@@ -315,25 +439,37 @@ fun IptvBrowseScreen(
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
-                                        text = if (snapshot.totalChannelCount == 0) "目前沒有直播清單" else "此分類或搜尋無符合頻道",
+                                        text = when {
+                                            snapshot.totalChannelCount == 0 -> "目前沒有直播清單"
+                                            onlyValidEnabled && snapshot.validChannelCount == 0 -> "尚未偵測到有效頻道"
+                                            else -> "此分類或搜尋無符合頻道"
+                                        },
                                         color = CrownColors.TextPrimary,
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = if (snapshot.totalChannelCount == 0) {
-                                            "請點擊「+ M3U 來源管理」新增遠端 M3U 網址或匯入本機檔案。"
-                                        } else {
-                                            "請切換左側分類（例如「澳洲」或「全部頻道」）或清除搜尋關鍵字。"
+                                        text = when {
+                                            snapshot.totalChannelCount == 0 -> "請點擊「+ M3U 管理」同步雲端純 IPv4 總表或新增自訂 M3U。"
+                                            onlyValidEnabled && snapshot.validChannelCount == 0 -> "請先點擊上方「偵測有效頻道」，或先關閉「只顯示有效」開關。"
+                                            else -> "請切換左側分類或清除搜尋關鍵字。"
                                         },
                                         color = CrownColors.TextSecondary,
                                         fontSize = 13.sp
                                     )
-                                    CrownButton(
-                                        text = "+ M3U 來源管理",
-                                        primary = true,
-                                        onClick = { showM3uManager = true }
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (onlyValidEnabled) {
+                                            CrownButton(
+                                                text = "顯示全部頻道",
+                                                onClick = { onlyValidEnabled = false }
+                                            )
+                                        }
+                                        CrownButton(
+                                            text = "+ M3U 管理",
+                                            primary = true,
+                                            onClick = { showM3uManager = true }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -354,7 +490,9 @@ fun IptvBrowseScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         CrownFocusableSurface(
-                                            onClick = { onPlayChannel(channels, channel) },
+                                            onClick = {
+                                                onPlayChannel(channels, channel, selectedGroupKey, onlyValidEnabled)
+                                            },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(12.dp),
                                             backgroundColor = Color(0x0DFFFFFF),
@@ -367,7 +505,7 @@ fun IptvBrowseScreen(
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
                                                 Text(
                                                     text = String.format("%03d", idx + 1),
@@ -377,7 +515,6 @@ fun IptvBrowseScreen(
                                                     modifier = Modifier.width(34.dp)
                                                 )
 
-                                                // Channel logo (size-capped Coil decode for low-RAM TVs)
                                                 Box(
                                                     modifier = Modifier
                                                         .size(width = 48.dp, height = 36.dp)
@@ -425,15 +562,56 @@ fun IptvBrowseScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
+
+                                                // Health Status Badge
+                                                when (channel.healthStatus) {
+                                                    ChannelHealth.VALID -> {
+                                                        val latTxt = if (channel.latencyMs > 0L) "✓ ${channel.latencyMs}ms" else "✓ 有效"
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Color(0x2634D399))
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = latTxt,
+                                                                color = CrownColors.Success,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+
+                                                    ChannelHealth.INVALID -> {
+                                                        val reason = when (channel.httpCode) {
+                                                            403, 451 -> "地區限制"
+                                                            404 -> "404 失效"
+                                                            in 500..599 -> "${channel.httpCode} 錯誤"
+                                                            else -> "逾時/失效"
+                                                        }
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Color(0x28F87171))
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "✕ $reason",
+                                                                color = CrownColors.Danger,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        // Separate D-pad focusable Favorite toggle button
                                         CrownFocusableSurface(
                                             onClick = {
                                                 scope.launch { repository.toggleFavorite(channel.stableKey) }
                                             },
-                                            modifier = Modifier.size(width = 56.dp, height = 56.dp),
+                                            modifier = Modifier.size(width = 54.dp, height = 54.dp),
                                             shape = RoundedCornerShape(12.dp),
                                             backgroundColor = if (isFav) Color(0x28FBBF24) else Color(0x0DFFFFFF),
                                             focusedBackgroundColor = Color(0x3863C7FF),
@@ -456,7 +634,6 @@ fun IptvBrowseScreen(
             }
         }
 
-        // Full-Screen In-Tree M3U Source Manager Modal (100% D-pad safe)
         if (showM3uManager) {
             M3uSourceManagerOverlay(
                 playlists = snapshot.playlists,
@@ -531,7 +708,6 @@ fun M3uSourceManagerOverlay(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -545,19 +721,41 @@ fun M3uSourceManagerOverlay(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "輸入遠端 M3U 網址或從本機／隨身碟匯入 .m3u 檔案，自動背景解析存入 SQLite 快取。",
+                        text = "預設同步 CROWN OS 雲端純 IPv4 總表，也可新增遠端 M3U 網址或匯入本機檔案。",
                         color = CrownColors.TextSecondary,
                         fontSize = 13.sp
                     )
                 }
-                CrownButton(
-                    text = "關閉",
-                    modifier = Modifier.focusRequester(closeFocusRequester),
-                    onClick = onDismiss
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CrownButton(
+                        text = if (isBusy) "同步中..." else "同步雲端純 IPv4 總表",
+                        primary = true,
+                        enabled = !isBusy,
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                isError = false
+                                statusMessage = "正在同步 GitHub 雲端純 IPv4 總表..."
+                                repository.syncDefaultCloudPlaylist()
+                                    .onSuccess { cnt ->
+                                        statusMessage = "雲端純 IPv4 總表同步完成！共載入 $cnt 個頻道"
+                                    }
+                                    .onFailure { err ->
+                                        isError = true
+                                        statusMessage = err.message ?: "同步失敗"
+                                    }
+                                isBusy = false
+                            }
+                        }
+                    )
+                    CrownButton(
+                        text = "關閉",
+                        modifier = Modifier.focusRequester(closeFocusRequester),
+                        onClick = onDismiss
+                    )
+                }
             }
 
-            // Form Inputs
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -565,7 +763,7 @@ fun M3uSourceManagerOverlay(
                 TvTextFieldBox(
                     value = nameInput,
                     onValueChange = { nameInput = it },
-                    placeholder = "清單名稱（選填，如：日本直播）",
+                    placeholder = "清單名稱（選填，如：自訂清單）",
                     modifier = Modifier.weight(1f)
                 )
                 TvTextFieldBox(
@@ -625,7 +823,6 @@ fun M3uSourceManagerOverlay(
                 )
             }
 
-            // Status Feedback Banner
             if (statusMessage != null) {
                 Box(
                     modifier = Modifier
@@ -647,7 +844,6 @@ fun M3uSourceManagerOverlay(
                 }
             }
 
-            // Saved Playlists Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -661,7 +857,7 @@ fun M3uSourceManagerOverlay(
                 )
                 if (playlists.none { it.id == IptvGroups.BUILTIN_AU_PLAYLIST_ID }) {
                     CrownButton(
-                        text = "重新載入內建澳洲清單",
+                        text = "載入內建離線澳洲備援",
                         enabled = !isBusy,
                         onClick = {
                             scope.launch {
@@ -669,7 +865,7 @@ fun M3uSourceManagerOverlay(
                                 repository.reimportBuiltInAu()
                                     .onSuccess { cnt ->
                                         isError = false
-                                        statusMessage = "已重新載入內建「澳洲」清單（共 $cnt 個頻道）"
+                                        statusMessage = "已載入內建離線「澳洲」備援（共 $cnt 個頻道）"
                                     }
                                     .onFailure { err ->
                                         isError = true
@@ -683,7 +879,6 @@ fun M3uSourceManagerOverlay(
                 }
             }
 
-            // Playlist Rows
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
