@@ -71,19 +71,21 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          RELEASE_NOTES="## CROWN OS ${RELEASE_TAG}
+          cat <<EOF > release_notes.md
+          ## CROWN OS ${RELEASE_TAG}
 
-- Original black-gold **CROWN OS** Adaptive Icon & Android TV Banner (320x180 / 640x360).
-- **Custom Home App Shortcuts**: Pin any installed TV app via \`+\`, long-press OK to reorder or remove.
-- **Auto-updated Pure-IPv4 Global IPTV** (\`playlists/crown_ipv4.m3u8\`) across 11 regions.
-- **One-Click Channel Health Probe** (7 concurrent, 7s timeout) + **Anti-False-Positive Smart Deduplication** (keeps fastest working stream per channel; strictly separates CCTV-1 vs CCTV-10 and CCTV-5 vs CCTV-5+).
-- **In-Player Quick Switch Drawer**: Press OK or Left while watching for semi-transparent region tabs & live keyword search.
-- **In-App TV Updater**: Check GitHub Releases directly from System Settings and install via FileProvider."
+          - Original black-gold **CROWN OS** Adaptive Icon & Android TV Banner (320x180 / 640x360).
+          - **Custom Home App Shortcuts**: Pin any installed TV app via +, long-press OK to reorder or remove.
+          - **Auto-updated Pure-IPv4 Global IPTV** (playlists/crown_ipv4.m3u8) across 11 regions.
+          - **One-Click Channel Health Probe** (7 concurrent, 7s timeout) + **Anti-False-Positive Smart Deduplication**.
+          - **In-Player Quick Switch Drawer**: Press OK or Left while watching for semi-transparent region tabs & live keyword search.
+          - **In-App TV Updater**: Check GitHub Releases directly from System Settings and install via FileProvider.
+          EOF
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" CROWN-OS-release.apk --clobber
           else
             gh release create "${RELEASE_TAG}" CROWN-OS-release.apk \
               --title "CROWN OS ${RELEASE_TAG}" \
-              --notes "${RELEASE_NOTES}"
+              --notes-file release_notes.md
           fi
