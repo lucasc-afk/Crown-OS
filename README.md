@@ -56,22 +56,22 @@ CROWN OS automatically fetches the pure-IPv4 merged playlist maintained daily vi
 `https://raw.githubusercontent.com/lucasc-afk/Crown-OS/main/playlists/crown_ipv4.m3u8`
 
 <!-- IPTV_STATS_START -->
-_Last auto-updated: **2026-12-25 09:40 UTC** · Pure IPv4 only (`1` IPv6 filtered, `980` duplicate URLs removed)_
+_Last auto-updated: **2026-12-26 09:15 UTC** · Pure IPv4 only (`1` IPv6 filtered, `981` duplicate URLs removed)_
 
 | Region (`group-title`) | Channels |
 | :--- | ---: |
-| 中國大陸 | 418 |
+| 中國大陸 | 401 |
 | 台灣 | 50 |
 | 澳洲 | 96 |
 | 紐西蘭 | 45 |
-| 美國 | 1,574 |
+| 美國 | 1,575 |
 | 英國 | 298 |
 | 加拿大 | 247 |
 | 日本 | 31 |
 | 韓國 | 95 |
 | 以色列 | 112 |
-| 體育／網球 | 427 |
-| **Total** | **3,393** |
+| 體育／網球 | 428 |
+| **Total** | **3,378** |
 <!-- IPTV_STATS_END -->
 
 ---
